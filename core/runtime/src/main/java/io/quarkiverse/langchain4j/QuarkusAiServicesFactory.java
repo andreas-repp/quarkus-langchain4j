@@ -92,9 +92,12 @@ public class QuarkusAiServicesFactory implements AiServicesFactory {
             return maxToolCallingRoundTrips(maxSequentialToolsInvocations);
         }
 
+        @Override
         public AiServices<T> maxToolCallingRoundTrips(int maxToolCallingRoundTrips) {
             quarkusAiServiceContext().maxToolCallingRoundTrips = maxToolCallingRoundTrips;
-            return this;
+            // the value also has to reach the ToolService because methods returning TokenStream are served by
+            // upstream's AiServiceStreamingResponseHandler, which reads the limit from there
+            return super.maxToolCallingRoundTrips(maxToolCallingRoundTrips);
         }
 
         public AiServices<T> maxToolCallsPerResponse(Integer maxToolCallsPerResponse) {
