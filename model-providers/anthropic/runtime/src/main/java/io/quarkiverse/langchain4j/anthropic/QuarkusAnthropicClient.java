@@ -1,5 +1,6 @@
 package io.quarkiverse.langchain4j.anthropic;
 
+import static dev.langchain4j.internal.InternalStreamingChatResponseHandlerUtils.onUnmappedRawEvent;
 import static dev.langchain4j.internal.Utils.isNotNullOrBlank;
 import static dev.langchain4j.internal.Utils.isNotNullOrEmpty;
 import static dev.langchain4j.internal.Utils.isNullOrEmpty;
@@ -27,6 +28,7 @@ import org.jboss.resteasy.reactive.client.api.LoggingScope;
 
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.internal.MappingTrackingStreamingChatResponseHandler;
 import dev.langchain4j.internal.ToolCallBuilder;
 import dev.langchain4j.model.anthropic.AnthropicTokenUsage;
 import dev.langchain4j.model.anthropic.internal.api.AnthropicCreateMessageRequest;
@@ -165,7 +167,7 @@ public class QuarkusAnthropicClient extends AnthropicClient {
     private static class AnthropicStreamingSubscriber implements MultiSubscriber<AnthropicStreamingData> {
         private static final Logger log = Logger.getLogger(AnthropicStreamingSubscriber.class);
 
-        private final StreamingChatResponseHandler handler;
+        private final MappingTrackingStreamingChatResponseHandler handler;
         private Subscription subscription;
         private volatile AtomicReference<StringBuffer> contentBuilder = new AtomicReference<>(new StringBuffer());
         private volatile String stopReason;
@@ -187,7 +189,7 @@ public class QuarkusAnthropicClient extends AnthropicClient {
         private final AnthropicStreamingHandle streamingHandle = new AnthropicStreamingHandle();
 
         private AnthropicStreamingSubscriber(StreamingChatResponseHandler handler, AnthropicCreateMessageOptions options) {
-            this.handler = handler;
+            this.handler = new MappingTrackingStreamingChatResponseHandler(handler);
             this.options = options;
         }
 
@@ -211,6 +213,8 @@ public class QuarkusAnthropicClient extends AnthropicClient {
 
         @Override
         public void onItem(AnthropicStreamingData data) {
+            handler.resetMappingTracking();
+
             switch (data.type) {
                 case "message_start":
                     handleMessageStart(data);
@@ -239,6 +243,10 @@ public class QuarkusAnthropicClient extends AnthropicClient {
                 case "error":
                     handleError(data);
                     break;
+            }
+
+            if (!handler.wasMapped()) {
+                onUnmappedRawEvent(handler, data);
             }
         }
 

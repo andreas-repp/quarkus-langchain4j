@@ -13,6 +13,7 @@ import static org.assertj.core.api.Assertions.fail;
 import static org.awaitility.Awaitility.await;
 
 import java.time.Duration;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 import jakarta.inject.Inject;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import dev.langchain4j.model.anthropic.AnthropicStreamingChatModel;
 import dev.langchain4j.model.anthropic.AnthropicTokenUsage;
+import dev.langchain4j.model.anthropic.internal.api.AnthropicStreamingData;
 import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
@@ -260,5 +262,75 @@ class AnthropicStreamingChatLanguageModelSmokeTest extends AnthropicSmokeTest {
                         .withHeader("x-api-key", equalTo(API_KEY))
                         .withHeader("anthropic-version", not(absent()))
                         .withRequestBody(equalToJson(requestBody)));
+    }
+
+    @Test
+    void unmappedEventsAreForwardedToTheHandler() {
+        // "ping" is not one of the event types the client maps to a typed callback,
+        // so it has to reach the handler as a raw event
+        var eventStream = """
+                event: message_start
+                data: {"type":"message_start","message":{"id":"msg_01Grp1T2X3zAkZETBiUgFsJK","type":"message","role":"assistant","content":[],"model":"claude-3-haiku-20240307","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":14,"output_tokens":1}}}
+
+                event: content_block_start
+                data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+                event: ping
+                data: {"type":"ping"}
+
+                event: content_block_delta
+                data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}
+
+                event: content_block_stop
+                data: {"type":"content_block_stop","index":0}
+
+                event: message_delta
+                data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}
+
+                event: message_stop
+                data: {"type":"message_stop"}
+
+                """;
+
+        wireMockServer.stubFor(
+                post(urlPathEqualTo("/messages"))
+                        .willReturn(okForContentType(MediaType.SERVER_SENT_EVENTS, eventStream)));
+
+        var streamingResponse = new AtomicReference<ChatResponse>();
+        var partialResponses = new CopyOnWriteArrayList<String>();
+        var rawEventTypes = new CopyOnWriteArrayList<String>();
+
+        streamingChatModel.chat("Hello, how are you today?", new StreamingChatResponseHandler() {
+            @Override
+            public void onPartialResponse(String token) {
+                partialResponses.add(token);
+            }
+
+            @Override
+            public void onUnmappedRawEvent(Object rawEvent) {
+                rawEventTypes.add(((AnthropicStreamingData) rawEvent).type);
+            }
+
+            @Override
+            public void onError(Throwable error) {
+                fail("Streaming failed: %s".formatted(error.getMessage()), error);
+            }
+
+            @Override
+            public void onCompleteResponse(ChatResponse response) {
+                streamingResponse.set(response);
+            }
+        });
+
+        await()
+                .atMost(Duration.ofMinutes(1))
+                .pollInterval(Duration.ofSeconds(2))
+                .until(() -> streamingResponse.get() != null);
+
+        assertThat(rawEventTypes).contains("ping");
+
+        // the text delta is mapped to onPartialResponse and must not be reported as a raw event as well
+        assertThat(partialResponses).containsExactly("Hello");
+        assertThat(rawEventTypes).doesNotContain("content_block_delta");
     }
 }
